@@ -15,8 +15,8 @@ import types
 import unittest
 
 # ble.py does `from .const import ...`, so load both under a synthetic package (the real
-# custom_components.carlinko package __init__ pulls in Home Assistant).
-_DIR = pathlib.Path(__file__).resolve().parents[1] / "custom_components" / "carlinko"
+# custom_components.carlinko_dev package __init__ pulls in Home Assistant).
+_DIR = pathlib.Path(__file__).resolve().parents[1] / "custom_components" / "carlinko_dev"
 _PKG = "carlinko_offline"
 if _PKG not in sys.modules:
     _pkg = types.ModuleType(_PKG)

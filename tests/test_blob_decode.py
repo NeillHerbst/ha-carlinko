@@ -1,7 +1,7 @@
 """Offline checks for blob decoding and capabilities parsing.
 
 ``blob.py`` does ``from .capabilities import ...``, so both are loaded under a synthetic
-package (the real ``custom_components.carlinko`` package ``__init__`` pulls in Home Assistant)::
+package (the real ``custom_components.carlinko_dev`` package ``__init__`` pulls in Home Assistant)::
 
     python -m unittest discover tests
 """
@@ -13,7 +13,7 @@ import sys
 import types
 import unittest
 
-_DIR = pathlib.Path(__file__).resolve().parents[1] / "custom_components" / "carlinko"
+_DIR = pathlib.Path(__file__).resolve().parents[1] / "custom_components" / "carlinko_dev"
 _PKG = "carlinko_offline"
 if _PKG not in sys.modules:
     _pkg = types.ModuleType(_PKG)

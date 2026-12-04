@@ -1,6 +1,6 @@
 """Constants for the CarLinko integration."""
 
-DOMAIN = "carlinko"
+DOMAIN = "carlinko_dev"
 
 CONF_REGION = "region"
 DEFAULT_REGION = "sam"

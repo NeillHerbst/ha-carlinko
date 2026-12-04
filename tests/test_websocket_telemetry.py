@@ -17,10 +17,10 @@ from yarl import URL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import frame as ha_frame
 
-from custom_components.carlinko.api import CarLinkoClient
-from custom_components.carlinko.cloud import CarLinkoCommandError, CarLinkoConnectionError, CloudTransport
-from custom_components.carlinko.coordinator import CarLinkoCoordinator
-from custom_components.carlinko.websocket import TelemetryStream
+from custom_components.carlinko_dev.api import CarLinkoClient
+from custom_components.carlinko_dev.cloud import CarLinkoCommandError, CarLinkoConnectionError, CloudTransport
+from custom_components.carlinko_dev.coordinator import CarLinkoCoordinator
+from custom_components.carlinko_dev.websocket import TelemetryStream
 
 
 def frame(action, code="0000", data=None):

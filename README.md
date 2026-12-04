@@ -57,30 +57,16 @@ alongside the rest of your home.
 
 ## Installation
 
-### Marketplace / HACS (recommended)
+### Install the side-by-side test build
 
-Starting with Home Assistant **2026.11**, HACS is built into Home Assistant as the
-**Marketplace** (**Settings → Marketplace**). On earlier versions, install HACS first and
-use it the same way — the steps below only differ in where you find the menu.
-
-1. Click the button above, or add this repository by hand:
-   - **Home Assistant 2026.11+:** go to **Settings → Marketplace → Add from link** (top
-     right), enter `jebentancour/ha-carlinko`, and select **Add**. Choose type
-     **Integration** if asked.
-   - **HACS (older versions):** open the HACS menu → **Custom repositories**, add
-     `https://github.com/jebentancour/ha-carlinko` with category **Integration**.
-2. Open the **CarLinko** entry and select **Install**.
-3. Restart Home Assistant.
-
-### Manual
-
-1. Copy `custom_components/carlinko/` into the `custom_components/` folder of your Home
-   Assistant configuration directory.
+1. Extract the `dev` branch ZIP. Copy its `custom_components/carlinko_dev/` directory into
+   Home Assistant's `/config/custom_components/` directory. Keep your existing
+   `/config/custom_components/carlinko/` directory and integration entry in place.
 2. Restart Home Assistant.
 
 ## Setup
 
-1. Go to **Settings → Devices & services → Add integration** and search for **CarLinko**.
+1. Go to **Settings → Devices & services → Add integration** and search for **CarLinko Dev**.
 2. Enter your CarLinko email and password, and choose the **region** your account was
    created in (e.g. South America, Europe/Middle East/Africa, Southeast Asia…).
 3. If your account has more than one car, pick the one to add. Repeat the flow to add more
@@ -95,7 +81,7 @@ different region — try another one from the list.
 
 ## Options
 
-**Settings → Devices & services → CarLinko → Configure**
+**Settings → Devices & services → CarLinko Dev → Configure**
 
 - **Poll interval** — how often to poll when polling is needed, and how long to wait before
   treating WebSocket telemetry as stale. Default 120 s, minimum 30 s.
