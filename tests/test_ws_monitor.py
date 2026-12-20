@@ -11,7 +11,7 @@ import sys
 import types
 import unittest
 
-_DIR = pathlib.Path(__file__).resolve().parents[1] / "custom_components" / "carlinko"
+_DIR = pathlib.Path(__file__).resolve().parents[1] / "custom_components" / "carlinko_dev"
 _PKG = "carlinko_offline"
 if _PKG not in sys.modules:
     _pkg = types.ModuleType(_PKG)

@@ -62,28 +62,21 @@ alongside the rest of your home.
   [setup without an account](#without-an-account))
 - Your car's connectivity module online (the same requirement as the official app)
 
-## Installation
+## Install CarLinko Dev alongside production
 
-### Marketplace / HACS (recommended)
-
-Starting with Home Assistant **2026.11**, HACS is built into Home Assistant as the
-**Marketplace** (**Settings → Marketplace**). On earlier versions, install HACS first and
-use it the same way — the steps below only differ in where you find the menu.
-
-1. Click the button above, or add this repository by hand:
-   - **Home Assistant 2026.11+:** go to **Settings → Marketplace → Add from link** (top
-     right), enter `jebentancour/ha-carlinko`, and select **Add**. Choose type
-     **Integration** if asked.
-   - **HACS (older versions):** open the HACS menu → **Custom repositories**, add
-     `https://github.com/jebentancour/ha-carlinko` with category **Integration**.
-2. Open the **CarLinko** entry and select **Install**.
-3. Restart Home Assistant.
-
-### Manual
-
-1. Copy `custom_components/carlinko/` into the `custom_components/` folder of your Home
-   Assistant configuration directory.
+1. Extract the dev build ZIP. Copy `custom_components/carlinko_dev/` into Home Assistant's
+   `/config/custom_components/` directory. Keep the existing `carlinko/` directory and
+   its integration entry in place. If you already installed CarLinko Dev, replace only
+   the existing `carlinko_dev/` files.
 2. Restart Home Assistant.
+3. Go to **Settings → Devices & services → Add integration** and select **CarLinko Dev**.
+   If you already have a CarLinko Dev entry, open its **Configure** dialog instead.
+4. Enable **Adaptive polling** in the dev entry.
+
+Both entries can poll the same car. For timing measurements, temporarily disable
+polling on the production entry so its reads don't affect the comparison.
+If testing both entries over the cloud, use separate CarLinko accounts to avoid
+competing for a single account session.
 
 ## Setup
 
@@ -120,7 +113,7 @@ photos aren't available.
 
 ## Options
 
-**Settings → Devices & services → CarLinko → Configure**
+**Settings → Devices & services → CarLinko Dev → Configure**
 
 - **Poll interval** — how often the car's status is refreshed. Default 120 s, minimum 30 s.
   CarLinko doesn't publish a rate limit, so keep it reasonable.

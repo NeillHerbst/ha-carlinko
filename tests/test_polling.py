@@ -11,7 +11,7 @@ _PACKAGE = "carlinko_offline"
 if _PACKAGE not in sys.modules:
     package = types.ModuleType(_PACKAGE)
     package.__path__ = [
-        str(pathlib.Path(__file__).resolve().parents[1] / "custom_components" / "carlinko")
+        str(pathlib.Path(__file__).resolve().parents[1] / "custom_components" / "carlinko_dev")
     ]
     sys.modules[_PACKAGE] = package
 

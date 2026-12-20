@@ -12,13 +12,13 @@ if importlib.util.find_spec("homeassistant"):
     from homeassistant.exceptions import ConfigEntryAuthFailed
     from homeassistant.helpers.update_coordinator import UpdateFailed
 
-    from custom_components.carlinko.api import CarLinkoClient, PollResult
-    from custom_components.carlinko.cloud import (
+    from custom_components.carlinko_dev.api import CarLinkoClient, PollResult
+    from custom_components.carlinko_dev.cloud import (
         CarLinkoAuthError,
         CarLinkoConnectionError,
     )
-    from custom_components.carlinko.config_flow import CarLinkoOptionsFlow
-    from custom_components.carlinko.coordinator import CarLinkoCoordinator
+    from custom_components.carlinko_dev.config_flow import CarLinkoOptionsFlow
+    from custom_components.carlinko_dev.coordinator import CarLinkoCoordinator
 
 
 def reading(**changes):
