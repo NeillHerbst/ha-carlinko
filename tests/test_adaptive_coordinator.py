@@ -210,3 +210,37 @@ class TestAdaptiveCoordinator(unittest.IsolatedAsyncioTestCase):
                     form = await self.submit_options(flow, adaptive, intervals)
                     self.assertEqual(form["type"], "form")
                     self.assertIn(error, form["errors"])
+
+    async def test_departure_during_poll_rechecks_ignition_over_https(self):
+        coordinator = self.coordinator({"adaptive_polling": True})
+        client = CarLinkoClient(
+            Mock(), "", "", "sam", "UTC", transport_mode="ble_cloud"
+        )
+        coordinator.client = client
+        client.get_vehicle_control_config = AsyncMock()
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def slow_ble(_):
+            started.set()
+            await finish.wait()
+            return reading()
+
+        client._ble_state_candidate = AsyncMock(side_effect=slow_ble)
+        client._cloud_state_candidate = AsyncMock(
+            return_value=reading(ignition_on=True, source="cloud")
+        )
+        active = asyncio.create_task(coordinator.async_refresh())
+        await asyncio.wait_for(started.wait(), 1)
+        client.set_departure_read(True)
+        requests = [
+            asyncio.create_task(coordinator.async_request_presence_refresh())
+            for i in range(2)
+        ]
+        await asyncio.sleep(0)
+        client._cloud_state_candidate.assert_not_called()
+        finish.set()
+        await asyncio.wait_for(asyncio.gather(active, *requests), 2)
+        client._cloud_state_candidate.assert_awaited_once()
+        client._ble_state_candidate.assert_awaited_once()
+        self.assertEqual(coordinator.update_interval, timedelta(seconds=30))
+        self.assertEqual(coordinator.data["data_source"], "cloud")

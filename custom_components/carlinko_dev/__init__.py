@@ -1,7 +1,9 @@
 """The CarLinko integration (Jaecoo / Omoda / Chery EVs on the CarLinko cloud, with optional BLE)."""
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Callable
 
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
@@ -34,10 +36,12 @@ from .const import (
     DOMAIN,
     SETUP_OFFLINE,
     TRANSPORT_BLE,
+    TRANSPORT_BLE_CLOUD,
     TRANSPORT_CLOUD,
 )
 from .coordinator import CarLinkoCoordinator
 from .models import get_model
+from .presence import VehiclePresence
 from .ws_monitor import WEBSOCKET_SENSOR_KEYS, WebSocketMonitor
 
 _LOGGER = logging.getLogger(__name__)
@@ -102,10 +106,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         vin, user_id = await _resolve_identity(hass, entry, client)
         client.set_control_identity(vin, user_id)
 
-    if transport_mode != TRANSPORT_CLOUD:
-        await _setup_ble_transport(hass, entry, client, vin, user_id, telemetry_only)
-
     coordinator = CarLinkoCoordinator(hass, entry, client)
+    if transport_mode != TRANSPORT_CLOUD:
+        resolve_address = await _setup_ble_transport(hass, entry, coordinator, vin, user_id, telemetry_only)
+
     coordinator.telemetry_only = telemetry_only
     await coordinator.async_config_entry_first_refresh()
 
@@ -128,6 +132,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    if transport_mode != TRANSPORT_CLOUD:
+        def request_presence_refresh(departure: bool = False) -> None:
+            client.set_departure_read(departure)
+            entry.async_create_background_task(
+                hass, coordinator.async_request_presence_refresh(), f"{DOMAIN} presence refresh"
+            )
+
+        def request_departure_refresh() -> None:
+            _LOGGER.debug("Scheduling HTTPS telemetry after confirmed BLE departure")
+            request_presence_refresh(departure=True)
+
+        coordinator.presence = VehiclePresence(
+            hass, resolve_address(), request_presence_refresh, resolve_address,
+            on_departure=request_departure_refresh if transport_mode == TRANSPORT_BLE_CLOUD else None,
+        )
+        coordinator.presence.async_start()
+        entry.async_on_unload(coordinator.presence.async_stop)
+
     # Kept so unload matches what was set up, even after the telemetry-only option changes.
     coordinator.platforms = _platforms(entry)
     await hass.config_entries.async_forward_entry_setups(entry, coordinator.platforms)
@@ -202,12 +224,23 @@ async def _resolve_identity(
 async def _setup_ble_transport(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    client: CarLinkoClient,
+    coordinator: CarLinkoCoordinator,
     vin: str | None,
     user_id: str | None,
     telemetry_only: bool = False,
-) -> None:
+) -> Callable[[], str | None]:
     """Resolve the BLE address and wire the BLE transport onto the client."""
+    client = coordinator.client
+    session_lock = asyncio.Lock()
+
+    def _connected() -> None:
+        if coordinator.presence:
+            coordinator.presence.async_connection_changed(True)
+
+    def _disconnected() -> None:
+        if coordinator.presence:
+            coordinator.presence.async_connection_changed(False)
+
     device_sn = entry.data[CONF_DEVICE_SN]
     address = entry.data.get(CONF_BLE_ADDRESS)
 
@@ -229,7 +262,14 @@ async def _setup_ble_transport(
         addr = _resolve_address()
         if not addr:
             return None
-        return await ble.async_read_telemetry(hass, addr, device_sn)
+        async with session_lock:
+            try:
+                replies = await ble.async_read_telemetry(hass, addr, device_sn, on_connected=_connected)
+                if replies and replies[2] and coordinator.presence:
+                    coordinator.presence.async_ble_success()
+                return replies
+            finally:
+                _disconnected()
 
     vehicle_id = entry.data[CONF_VEHICLE_ID]
 
@@ -243,9 +283,19 @@ async def _setup_ble_transport(
             raise CarLinkoBleUnavailable("car not discovered over BLE")
         if not (vin and user_id):
             raise CarLinkoBleUnavailable("BLE control unavailable: missing VIN/userId")
-        return await ble.async_send_control(hass, addr, device_sn, vin, user_id, opcode, _get_remaining)
+        async with session_lock:
+            try:
+                result = await ble.async_send_control(
+                    hass, addr, device_sn, vin, user_id, opcode, _get_remaining, on_connected=_connected
+                )
+                if coordinator.presence:
+                    coordinator.presence.async_ble_success()
+                return result
+            finally:
+                _disconnected()
 
     client.set_ble_transport(None if telemetry_only else _ble_send, _ble_read)
+    return _resolve_address
 
 
 def _discover_address(hass: HomeAssistant, device_sn: str) -> str | None:
