@@ -133,7 +133,9 @@ class TestPresence(unittest.TestCase):
             presence.bluetooth,
             "async_current_scanners",
             create=True,
-            return_value=[SimpleNamespace(connectable=True, scanning=False)],
+            return_value=[
+                SimpleNamespace(connectable=True, scanning=False, source="proxy")
+            ],
         ) as current_scanners:
             self.monitor.async_start()
             self.assertIsNone(self.monitor.is_home)
@@ -143,9 +145,57 @@ class TestPresence(unittest.TestCase):
             self.tick(220)
             self.assertIs(self.monitor.is_home, False)
             self.now = 221
-            self.receive()
+            self.receive(source="proxy")
             self.assertIs(self.monitor.is_home, True)
             self.refresh.assert_called_once_with()
+
+    def test_scanner_swap_and_connection_pause(self):
+        departure = Mock()
+        monitor = presence.VehiclePresence(
+            self.hass, self.address, self.refresh, on_departure=departure
+        )
+        self.addCleanup(monitor.async_stop)
+        one = SimpleNamespace(source="one", connectable=True, scanning=True)
+        two = SimpleNamespace(source="two", connectable=True, scanning=True)
+        self.cached = SimpleNamespace(time=99, connectable=True, source="one")
+        with patch.object(
+            presence.bluetooth, "async_current_scanners", return_value=[one, two]
+        ) as scanners:
+            monitor.async_start()
+            scanners.return_value = [one]
+            self.now = 110
+            self.receive(source="one")
+            self.assertTrue(monitor.is_home)
+            one.scanning = False
+            one.connecting_count = 1
+            self.tick(120)
+            self.assertTrue(monitor.is_home)
+            scanners.return_value = [two]
+            self.tick(170)
+            self.assertIsNone(monitor.is_home)
+            self.tick(230)
+            self.assertIs(monitor.is_home, False)
+            departure.assert_not_called()
+
+    def test_startup_ble_success_outlives_cached_advertisement(self):
+        self.cached = SimpleNamespace(time=40, connectable=True)
+        self.monitor.async_ble_success(self.address)
+        self.monitor.async_start()
+        self.assertTrue(self.monitor.is_home)
+        self.refresh.assert_not_called()
+
+    def test_ble_success_resolves_address_without_extra_refresh(self):
+        monitor = presence.VehiclePresence(
+            self.hass, None, self.refresh, discover=lambda: None
+        )
+        self.addCleanup(monitor.async_stop)
+        monitor.async_start()
+        self.now = 110
+        self.cached = SimpleNamespace(time=110, connectable=True)
+        monitor.async_ble_success(self.address)
+        self.assertTrue(monitor.is_home)
+        self.assertIsNotNone(self.advertisement)
+        self.refresh.assert_not_called()
 
     def test_proxy_loss_and_fresh_recovery(self):
         self.monitor.async_start()
@@ -311,8 +361,8 @@ class TestPresenceIntegration(unittest.IsolatedAsyncioTestCase):
                 client._cloud_state_candidate = AsyncMock(
                     return_value={"source": "cloud"}
                 )
-                client.set_departure_read(True)
-                client.set_departure_read(True)
+                client.set_departure_read(0.0)
+                client.set_departure_read(0.0)
                 first = await client.poll_telemetry("car")
                 second = await client.poll_telemetry("car")
                 self.assertEqual(first["source"], "ble" if mode == "ble" else "cloud")
@@ -331,8 +381,8 @@ class TestPresenceIntegration(unittest.IsolatedAsyncioTestCase):
         client.get_vehicle_control_config = AsyncMock()
         client._ble_state_candidate = AsyncMock(return_value={"source": "ble"})
         client._cloud_state_candidate = AsyncMock()
-        client.set_departure_read(True)
-        client.set_departure_read(False)
+        client.set_departure_read(0.0)
+        client.set_departure_read(None)
         self.assertEqual(await client.poll_telemetry("car"), {"source": "ble"})
         client._cloud_state_candidate.assert_not_awaited()
 
@@ -381,12 +431,17 @@ class TestPresenceIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_arrival_during_poll_queues_one_follow_up(self):
         coordinator = object.__new__(CarLinkoCoordinator)
         coordinator._poll_lock = asyncio.Lock()
-        coordinator._presence_pending = False
-        coordinator.async_request_refresh = AsyncMock()
+        coordinator._presence_pending = None
+        coordinator._presence_worker_running = False
+
+        async def refresh():
+            coordinator._presence_pending = None
+
+        coordinator.async_refresh = AsyncMock(side_effect=refresh)
         async with coordinator._poll_lock:
             pending = asyncio.create_task(coordinator.async_request_presence_refresh())
             await asyncio.sleep(0)
             await coordinator.async_request_presence_refresh()
-            coordinator.async_request_refresh.assert_not_awaited()
+            coordinator.async_refresh.assert_not_awaited()
         await pending
-        coordinator.async_request_refresh.assert_awaited_once()
+        coordinator.async_refresh.assert_awaited_once()

@@ -48,6 +48,35 @@ class TestAdaptiveCoordinator(unittest.IsolatedAsyncioTestCase):
         with patch.object(frame, "report_usage"):
             return CarLinkoCoordinator(hass, entry, client)
 
+    async def test_ble_startup_without_proxy_then_recovery(self):
+        for minimum, maximum, retries in (
+            (30, 300, [30, 60, 120, 240, 300]),
+            (45, 150, [45, 90, 150]),
+            (50, 50, [50, 50]),
+        ):
+            with self.subTest(minimum=minimum, maximum=maximum):
+                coordinator = self.coordinator({
+                    "adaptive_polling": True,
+                    "min_poll_interval": minimum,
+                    "max_poll_interval": maximum,
+                })
+                self.assertEqual(coordinator.update_interval, timedelta(seconds=minimum))
+                client = CarLinkoClient(Mock(), "", "", "sam", "UTC", transport_mode="ble")
+                client.get_vehicle_control_config = AsyncMock(return_value=None)
+                client._ble_read = AsyncMock(return_value=None)
+                client._cloud_state_candidate = AsyncMock()
+                coordinator.client = client
+                for count, seconds in enumerate(retries, 1):
+                    coordinator.data = await coordinator._async_update_data()
+                    self.assertFalse(coordinator.data["online"])
+                    self.assertEqual(coordinator.polling.failures, count)
+                    self.assertEqual(coordinator.update_interval, timedelta(seconds=seconds))
+                client._ble_state_candidate = AsyncMock(return_value=reading(ignition_on=True))
+                coordinator.data = await coordinator._async_update_data()
+                self.assertEqual(coordinator.polling.failures, 0)
+                self.assertEqual(coordinator.update_interval, timedelta(seconds=minimum))
+                client._cloud_state_candidate.assert_not_awaited()
+
     async def test_fixed_and_reload(self):
         for options in ({}, {"adaptive_polling": False, "scan_interval": 210}):
             coordinator = self.coordinator(options)
@@ -58,6 +87,20 @@ class TestAdaptiveCoordinator(unittest.IsolatedAsyncioTestCase):
         adaptive.client.poll_telemetry.return_value = reading()
         await adaptive._async_update_data()
         self.assertEqual(adaptive.update_interval, timedelta(seconds=300))
+
+    async def test_parked_unlock_push_updates_schedule_after_freshness_gate(self):
+        coordinator = self.coordinator({"adaptive_polling": True})
+        coordinator.client.poll_telemetry.return_value = reading(source="cloud", lock_unlocked=False)
+        coordinator.data = await coordinator._async_update_data()
+        coordinator.async_set_updated_data = Mock()
+        for odometer in (900, 1000):
+            coordinator.client.decode_push.return_value = reading(
+                source="websocket", lock_unlocked=True, odometer_km=odometer
+            )
+            coordinator.async_handle_push("unlock")
+            expected = 300 if odometer == 900 else 30
+            self.assertEqual(coordinator.update_interval, timedelta(seconds=expected))
+        coordinator.async_set_updated_data.assert_called_once()
 
     async def test_failures_rejected_telemetry_and_push(self):
         coordinator = self.coordinator({"adaptive_polling": True})
@@ -70,20 +113,20 @@ class TestAdaptiveCoordinator(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(UpdateFailed):
             await coordinator._async_update_data()
         poll.side_effect = None
-        for result in (PollResult.REJECTED, reading(odometer_km=900)):
+        for count, result in enumerate((PollResult.REJECTED, reading(odometer_km=900)), start=2):
             poll.return_value = result
             await coordinator._async_update_data()
-            self.assertEqual(coordinator.polling.failures, 1)
+            self.assertEqual(coordinator.polling.failures, count)
 
         poll.return_value = None
         await coordinator._async_update_data()
-        self.assertEqual(coordinator.update_interval, timedelta(seconds=60))
+        self.assertEqual(coordinator.update_interval, timedelta(seconds=240))
 
         coordinator.async_set_updated_data = Mock()
         for rejected in (None, reading(odometer_km=900)):
             coordinator.client.decode_push.return_value = rejected
             coordinator.async_handle_push("push")
-            self.assertEqual(coordinator.polling.failures, 2)
+            self.assertEqual(coordinator.polling.failures, 4)
         coordinator.async_set_updated_data.assert_not_called()
 
         coordinator.client.decode_push.return_value = reading(
@@ -96,6 +139,36 @@ class TestAdaptiveCoordinator(unittest.IsolatedAsyncioTestCase):
         poll.side_effect = CarLinkoAuthError("expired")
         with self.assertRaises(ConfigEntryAuthFailed):
             await coordinator._async_update_data()
+
+    async def test_rejected_and_stale_polls_back_off_without_replacing_data(self):
+        for rejected in (PollResult.REJECTED, reading(odometer_km=900)):
+            for adaptive in (False, True):
+                with self.subTest(rejected=rejected, adaptive=adaptive):
+                    coordinator = self.coordinator({"adaptive_polling": adaptive, "scan_interval": 75})
+                    poll = coordinator.client.poll_telemetry
+                    poll.return_value = reading(ignition_on=True)
+                    coordinator.data = await coordinator._async_update_data()
+                    original = coordinator.data.copy()
+                    poll.return_value = rejected
+                    for seconds in (30, 60, 120, 240, 300, 300):
+                        coordinator.data = await coordinator._async_update_data()
+                        self.assertEqual(coordinator.data["online"], rejected is not PollResult.REJECTED)
+                        for key in ("last_reading", "data_source", "odometer_km", "ignition_on"):
+                            self.assertEqual(coordinator.data[key], original[key])
+                        self.assertEqual(
+                            coordinator.update_interval, timedelta(seconds=seconds if adaptive else 75)
+                        )
+
+    async def test_recovery_after_held_polls(self):
+        for fields, seconds in (({"ignition_on": True}, 30), ({"charging_status": "charging"}, 60), ({}, 300)):
+            with self.subTest(fields=fields):
+                coordinator = self.coordinator({"adaptive_polling": True})
+                poll = coordinator.client.poll_telemetry
+                poll.side_effect = [reading(), PollResult.REJECTED, reading(odometer_km=900), reading(**fields)]
+                for _ in range(4):
+                    coordinator.data = await coordinator._async_update_data()
+                self.assertEqual(coordinator.polling.failures, 0)
+                self.assertEqual(coordinator.update_interval, timedelta(seconds=seconds))
 
     async def test_manual_and_post_control_refresh(self):
         coordinator = self.coordinator({"adaptive_polling": True})
@@ -231,10 +304,9 @@ class TestAdaptiveCoordinator(unittest.IsolatedAsyncioTestCase):
         )
         active = asyncio.create_task(coordinator.async_refresh())
         await asyncio.wait_for(started.wait(), 1)
-        client.set_departure_read(True)
         requests = [
-            asyncio.create_task(coordinator.async_request_presence_refresh())
-            for i in range(2)
+            asyncio.create_task(coordinator.async_request_presence_refresh(departure=True))
+            for _ in range(2)
         ]
         await asyncio.sleep(0)
         client._cloud_state_candidate.assert_not_called()
@@ -243,4 +315,98 @@ class TestAdaptiveCoordinator(unittest.IsolatedAsyncioTestCase):
         client._cloud_state_candidate.assert_awaited_once()
         client._ble_state_candidate.assert_awaited_once()
         self.assertEqual(coordinator.update_interval, timedelta(seconds=30))
+        self.assertEqual(coordinator.data["data_source"], "cloud")
+
+    def combined_coordinator(self):
+        coordinator = self.coordinator({"adaptive_polling": True})
+        client = CarLinkoClient(Mock(), "", "", "sam", "UTC", transport_mode="ble_cloud")
+        client.get_vehicle_control_config = AsyncMock()
+        client._ble_state_candidate = AsyncMock(side_effect=lambda _: reading())
+        client._cloud_state_candidate = AsyncMock(side_effect=lambda _: reading(source="cloud"))
+        coordinator.client = client
+        return coordinator, client
+
+    async def test_return_during_departure_read_survives_websocket_push(self):
+        coordinator, client = self.combined_coordinator()
+        await coordinator.async_refresh()
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def slow_cloud(_):
+            started.set()
+            await finish.wait()
+            return reading(source="cloud")
+
+        client._cloud_state_candidate.side_effect = slow_cloud
+        departure = asyncio.create_task(coordinator.async_request_presence_refresh(True))
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            await coordinator.async_request_presence_refresh()
+            client.decode_push = Mock(return_value=reading(source="websocket"))
+            coordinator.async_handle_push("parked")
+        finally:
+            finish.set()
+            await asyncio.wait_for(departure, 2)
+        client._cloud_state_candidate.assert_awaited_once()
+        self.assertEqual(client._ble_state_candidate.await_count, 2)
+        self.assertEqual(coordinator.data["data_source"], "ble")
+
+    async def test_fallback_after_departure_satisfies_pending_refresh(self):
+        coordinator, client = self.combined_coordinator()
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def slow_ble(_):
+            started.set()
+            await finish.wait()
+
+        client._ble_state_candidate.side_effect = slow_ble
+        active = asyncio.create_task(coordinator.async_refresh())
+        await asyncio.wait_for(started.wait(), 1)
+        departure = asyncio.create_task(coordinator.async_request_presence_refresh(True))
+        await asyncio.sleep(0)
+        finish.set()
+        await asyncio.wait_for(asyncio.gather(active, departure), 2)
+        client._cloud_state_candidate.assert_awaited_once()
+        client._ble_state_candidate.assert_awaited_once()
+
+    async def test_departure_preserves_newer_control_readback(self):
+        coordinator, client = self.combined_coordinator()
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def slow_ble(_):
+            started.set()
+            await finish.wait()
+            return reading()
+
+        client._ble_state_candidate.side_effect = slow_ble
+        active = asyncio.create_task(coordinator.async_refresh())
+        await asyncio.wait_for(started.wait(), 1)
+        departure = asyncio.create_task(coordinator.async_request_presence_refresh(True))
+        await asyncio.sleep(0)
+        client._stash_fresh_blob("control result", "cloud")
+        client._decode_fresh_blob = Mock(return_value=reading(source="cloud", ignition_on=True))
+        finish.set()
+        await asyncio.wait_for(asyncio.gather(active, departure), 2)
+        client._decode_fresh_blob.assert_called_once_with("control result", "cloud")
+        client._cloud_state_candidate.assert_not_awaited()
+
+    async def test_parked_push_keeps_departure_pending(self):
+        coordinator, client = self.combined_coordinator()
+        await coordinator.async_refresh()
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def slow_ble(_):
+            started.set()
+            await finish.wait()
+            return reading()
+
+        client._ble_state_candidate.side_effect = slow_ble
+        active = asyncio.create_task(coordinator.async_request_refresh())
+        await asyncio.wait_for(started.wait(), 1)
+        departure = asyncio.create_task(coordinator.async_request_presence_refresh(True))
+        await asyncio.sleep(0)
+        client.decode_push = Mock(return_value=reading(source="websocket"))
+        coordinator.async_handle_push("parked")
+        finish.set()
+        await asyncio.wait_for(asyncio.gather(active, departure), 2)
+        client._cloud_state_candidate.assert_awaited_once()
         self.assertEqual(coordinator.data["data_source"], "cloud")
